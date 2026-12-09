@@ -20,7 +20,7 @@ import { readUploadRoutes } from "./lib/core-uploads.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const coreAppPath = process.env.CORE_APP_PATH || resolve(root, "../core/app.ts");
 const accessControlPath =
-  process.env.CORE_ACCESS_CONTROL_PATH || resolve(root, "../core/libs/access-control.ts");
+  process.env.CORE_ACCESS_CONTROL_PATH || resolve(dirname(coreAppPath), "libs/access-control.ts");
 const outputPath = process.env.OPENAPI_OUT || resolve(root, "../core/openapi/openapi.json");
 const reportPath = process.env.OPENAPI_REPORT || resolve(root, "openapi/generation-report.json");
 const responseShapesPath =
@@ -341,8 +341,10 @@ function main() {
       }
     }
 
-    const routeScopes = scopes.get(key);
-    if (!routeScopes) report.operationsWithoutScope.push({ endpoint: key, tool: primary.tool.name });
+    const scopeKey = `${method.toUpperCase()} ${route.path}`;
+    if (!scopes.has(scopeKey)) throw new Error(`Missing Core scope requirement for ${scopeKey}`);
+    const routeScopes = scopes.get(scopeKey);
+    if (!routeScopes?.length) report.operationsWithoutScope.push({ endpoint: key, tool: primary.tool.name });
 
     const coreBody = bodyFields.get(key);
     const upload = uploadRoutes.get(key);
@@ -391,7 +393,9 @@ function main() {
           },
         },
         403: {
-          description: "The API key is valid but lacks the required scope.",
+          description: routeScopes?.length
+            ? "The API key is valid but lacks the required scope."
+            : "The caller lacks the permissions required for this request.",
           content: {
             "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } },
           },
@@ -399,7 +403,13 @@ function main() {
       },
     };
 
-    if (routeScopes) operation["x-mtro-scopes"] = routeScopes;
+    if (routeScopes === null) {
+      operation.security = [];
+      delete operation.responses[401];
+      delete operation.responses[403];
+    }
+
+    operation["x-mtro-scopes"] = routeScopes;
     operation["x-mtro-mcp-tools"] = built.map((candidate) => candidate.tool.name).sort();
 
     // The handler's own guard decides what is mandatory. A tool may mark a
@@ -479,9 +489,15 @@ function main() {
       description: [
         "HTTP API for the MTRO PRO property management platform.",
         "",
-        "Authenticate every request with an API key issued from the admin panel:",
-        "`Authorization: Bearer mtro_...`. Each key carries a set of scopes, and the",
-        "scope an operation requires is listed under `x-mtro-scopes`.",
+        "Authenticate protected operations with `Authorization: Bearer mtro_...`.",
+        "`x-mtro-scopes` lists the scopes checked by the Core route gate. An empty",
+        "array means a valid key needs no specific scope. A null value marks a public",
+        "operation.",
+        "",
+        "A scoped organization key needs at least one listed scope at the route gate.",
+        "A scoped platform administrator key needs every listed scope. Individual",
+        "actions can require additional permissions. Only platform administrators",
+        "can use the `admin` scope.",
         "",
         "This document covers the endpoints exposed for external integrations. It is",
         "generated from the MTRO PRO MCP tool registry and the Core route table, so",
